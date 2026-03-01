@@ -1,0 +1,134 @@
+# StreamSphere Full-Stack Docker Compose Configuration
+version: '3.8'
+
+services:
+  # PostgreSQL Database Service
+  database:
+    image: postgres:15-alpine
+    container_name: streamsphere-db
+    environment:
+      POSTGRES_DB: streamsphere
+      POSTGRES_USER: streamsphere
+      POSTGRES_PASSWORD: streamsphere123
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db:/docker-entrypoint-initdb.d
+    networks:
+      - streamsphere-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U streamsphere -d streamsphere"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Spring Boot Backend Service
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: streamsphere-backend
+    environment:
+      # Database Configuration
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/streamsphere
+      SPRING_DATASOURCE_USERNAME: streamsphere
+      SPRING_DATASOURCE_PASSWORD: streamsphere123
+      SPRING_DATASOURCE_DRIVER_CLASS_NAME: org.postgresql.Driver
+      
+      # JPA Configuration
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      SPRING_JPA_DATABASE_PLATFORM: org.hibernate.dialect.PostgreSQLDialect
+      SPRING_JPA_SHOW_SQL: false
+      
+      # Application Configuration
+      SPRING_APPLICATION_NAME: streamsphere
+      SERVER_PORT: 8081
+      
+      # CORS Configuration
+      CORS_ALLOWED_ORIGINS: http://localhost:3000,http://localhost:5173,http://frontend:80
+      
+      # File Upload Configuration
+      SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 500MB
+      SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 500MB
+      
+      # Actuator for health checks
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health,info
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: when_authorized
+    ports:
+      - "8081:8081"
+    volumes:
+      - media_files:/app/media
+    networks:
+      - streamsphere-network
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8081/actuator/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  # React Frontend Service
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: streamsphere-frontend
+    environment:
+      # API Configuration
+      VITE_API_BASE_URL: http://backend:8081
+      VITE_APP_NAME: StreamSphere
+    ports:
+      - "80:80"
+      - "3000:80"  # Alternative port for development
+    volumes:
+      - media_files:/usr/share/nginx/html/media:ro
+    networks:
+      - streamsphere-network
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # Optional: Adminer for database management
+  adminer:
+    image: adminer:latest
+    container_name: streamsphere-adminer
+    environment:
+      ADMINER_DEFAULT_SERVER: database
+      ADMINER_DESIGN: pepa-linha
+    ports:
+      - "8080:8080"
+    networks:
+      - streamsphere-network
+    depends_on:
+      - database
+    profiles:
+      - tools
+    restart: unless-stopped
+
+# Named Volumes for persistent data
+volumes:
+  postgres_data:
+    driver: local
+  media_files:
+    driver: local
+
+# Custom network for service communication
+networks:
+  streamsphere-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
